@@ -10,6 +10,11 @@ namespace ApiComponents.Application.Repositories
         // Buscamos por ID numérico de base de datos (ExternalReference)
         Task UpdateStatusByIdAsync(int id, string status, CancellationToken cancellationToken = default);
 
+        // Transición idempotente verificando el estado actual esperado
+        Task<bool> TryTransitionStatusAsync(int id, string expectedCurrentStatus, string newStatus, string? mpPaymentId = null, CancellationToken cancellationToken = default);
+
+        Task UpdatePreferenceAsync(int id, string preferenceId, string paymentMode, bool isSimulated, CancellationToken cancellationToken = default);
+
         // Opcional: Mantenemos la búsqueda por PreferenceId para el refuerzo del Frontend
         Task UpdateStatusByPreferenceIdAsync(string preferenceId, string status, CancellationToken cancellationToken = default);
 

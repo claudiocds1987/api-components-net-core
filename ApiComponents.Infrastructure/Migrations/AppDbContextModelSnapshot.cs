@@ -110,9 +110,30 @@ namespace ApiComponents.Infrastructure.Migrations
                         .HasMaxLength(50)
                         .HasColumnType("nvarchar(50)");
 
+                    b.Property<bool>("isSimulated")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(true);
+
+                    b.Property<string>("mpPaymentId")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<string>("paymentMode")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(30)
+                        .HasColumnType("nvarchar(30)")
+                        .HasDefaultValue("Simulated");
+
                     b.Property<string>("preferenceId")
                         .HasMaxLength(200)
                         .HasColumnType("nvarchar(200)");
+
+                    b.Property<byte[]>("rowVersion")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
 
                     b.Property<string>("shippingAddress")
                         .IsRequired()
@@ -143,6 +164,10 @@ namespace ApiComponents.Infrastructure.Migrations
 
                     b.HasKey("id");
 
+                    b.HasIndex("preferenceId")
+                        .IsUnique()
+                        .HasFilter("[preferenceId] IS NOT NULL");
+
                     b.ToTable("Orders", (string)null);
                 });
 
@@ -170,6 +195,8 @@ namespace ApiComponents.Infrastructure.Migrations
                     b.HasKey("id");
 
                     b.HasIndex("orderId");
+
+                    b.HasIndex("productId");
 
                     b.ToTable("OrderDetails", (string)null);
                 });
@@ -561,7 +588,15 @@ namespace ApiComponents.Infrastructure.Migrations
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
+                    b.HasOne("ApiComponents.Domain.Models.Product", "product")
+                        .WithMany()
+                        .HasForeignKey("productId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
                     b.Navigation("order");
+
+                    b.Navigation("product");
                 });
 
             modelBuilder.Entity("ApiComponents.Domain.Models.Product", b =>

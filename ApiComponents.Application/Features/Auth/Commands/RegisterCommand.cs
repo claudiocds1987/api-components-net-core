@@ -47,7 +47,7 @@ namespace ApiComponents.Application.Features.Auth.Commands
                 email = request.email,
                 firstName = request.firstName,
                 lastName = request.lastName,
-                role = request.role,
+                role = "Customer",
                 passwordHash = BCrypt.Net.BCrypt.HashPassword(request.password)
             };
 

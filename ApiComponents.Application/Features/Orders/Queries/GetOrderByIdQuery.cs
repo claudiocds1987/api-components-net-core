@@ -36,7 +36,9 @@ public class GetOrderByIdQueryHandler : IRequestHandler<GetOrderByIdQuery, Order
             order.shippingAddress,
             order.shippingCity,
             order.shippingZipCode,
-            order.orderDetails.Select(d => new OrderDetailDto(d.id, d.productId, d.quantity, d.price)).ToList()
+            order.orderDetails.Select(d => new OrderDetailDto(d.id, d.productId, d.quantity, d.price)).ToList(),
+            order.paymentMode,
+            order.isSimulated
         );
     }
 }
