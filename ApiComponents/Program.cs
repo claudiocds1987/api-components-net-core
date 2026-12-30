@@ -4,11 +4,13 @@ using ApiComponents.Services;
 using ApiComponents.Infrastructure.Context;
 using ApiComponents.GraphQL;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
 using System.Net;
 using System.Text;
+using System.Threading.RateLimiting;
 using ApiComponents.Application.Interfaces;
 using ApiComponents.Infrastructure.Services;
 using ApiComponents.Application.Mappings;
@@ -20,16 +22,60 @@ var builder = WebApplication.CreateBuilder(args);
 // Obligatorio para que MonsterASP pueda hablar con los servidores de Mercado Pago
 ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | SecurityProtocolType.Tls13;
 
-// --- 2. CONFIGURACIÓN DE CORS DINÁMICA ---
+// --- 2. CONFIGURACIÓN DE CORS DESDE AllowedOrigins ---
+var allowedOriginsConfig = builder.Configuration["AllowedOrigins"];
+var allowedOrigins = builder.Configuration.GetSection("AllowedOrigins").Get<string[]>();
+if (allowedOrigins is null || allowedOrigins.Length == 0)
+{
+    allowedOrigins = string.IsNullOrWhiteSpace(allowedOriginsConfig)
+        ? Array.Empty<string>()
+        : allowedOriginsConfig
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(origin => origin.TrimEnd('/'))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+}
+
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("AllowAngular", policy =>
     {
-        policy.SetIsOriginAllowed(_ => true) // Permite cualquier origen de forma dinámica y segura
-              .AllowAnyHeader()
-              .AllowAnyMethod()
-              .AllowCredentials();
+        if (allowedOrigins.Length > 0)
+        {
+            policy.WithOrigins(allowedOrigins)
+                  .AllowAnyHeader()
+                  .AllowAnyMethod()
+                  .AllowCredentials();
+        }
     });
+});
+
+// --- 2b. RATE LIMITING ---
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+
+    options.AddPolicy("gemini", httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            factory: _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 15,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+                AutoReplenishment = true
+            }));
+
+    options.AddPolicy("checkout", httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            factory: _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 10,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+                AutoReplenishment = true
+            }));
 });
 
 // --- 3. CONFIGURACIÓN DE JSON ---
@@ -86,10 +132,10 @@ builder.Services
 
 // --- 6. CONFIGURAR JWT ---
 var jwtKey = builder.Configuration["Jwt:Key"];
-// Validación de seguridad para evitar el crash 500.30 si falta la key
-if (string.IsNullOrEmpty(jwtKey))
+// Validación de seguridad para evitar el crash 500.30 o claves débiles en configuración
+if (string.IsNullOrWhiteSpace(jwtKey) || Encoding.UTF8.GetByteCount(jwtKey) < 32)
 {
-    throw new Exception("JWT Key is missing in configuration!");
+    throw new InvalidOperationException("Jwt:Key no está configurada o tiene menos de 32 bytes (256 bits).");
 }
 
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
@@ -177,6 +223,8 @@ app.UseSwaggerUI(c =>
 app.UseHttpsRedirection();
 // UseRouting: Este es el "GPS". Analiza la URL y decide a qué controlador pertenece la petición. Antes de CORS y de la Autorización para que el sistema sepa qué reglas aplicar a esa ruta específica.
 app.UseRouting();
+// UseRateLimiter: Limita peticiones por IP en endpoints sensibles (/api/gemini/*, /api/orders/checkout)
+app.UseRateLimiter();
 // UseAuthentication: "¿Quién eres?". Verifica si traes un token válido o una cookie.
 app.UseAuthentication();
 // UseAuthorization: "¿Tienes permiso?".Una vez que sabemos quién eres, este middleware revisa si tu rol te permite entrar a ese endpoint.

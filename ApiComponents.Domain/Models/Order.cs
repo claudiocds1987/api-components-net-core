@@ -5,8 +5,14 @@
         public int id { get; set; }
         public string? preferenceId { get; set; } // Puede ser null al instanciar, se llena al conectar con MP
         public decimal totalAmount { get; set; }
-        public string status { get; set; } = "Pending"; // Estado de la compra: Pending, Approved, Rejected, etc.
+        public string status { get; set; } = "Pending"; // Estado de la compra: Pending, Approved, Rejected, Cancelled
         public DateTime createdAt { get; set; } = DateTime.UtcNow;
+
+        // Trazabilidad de pasarela / modo de demo y control de concurrencia
+        public string paymentMode { get; set; } = "Simulated";
+        public bool isSimulated { get; set; } = true;
+        public string? mpPaymentId { get; set; }
+        public byte[]? rowVersion { get; set; }
 
         // Nuevos campos para soportar invitados y envíos
         public int? userId { get; set; }

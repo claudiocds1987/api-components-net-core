@@ -2,11 +2,13 @@ using ApiComponents.Application.DTOs;
 using ApiComponents.Application.Features.Gemini.Queries;
 using MediatR;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 
 namespace ApiComponents.Controllers;
 
 [Route("api/[controller]")]
 [ApiController]
+[EnableRateLimiting("gemini")]
 public class GeminiController(ISender sender) : ControllerBase
 {
     // Este es el endpoint que usa el ia Chat en Angular

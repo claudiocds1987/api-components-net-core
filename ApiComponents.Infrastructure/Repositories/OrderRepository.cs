@@ -35,6 +35,34 @@ namespace ApiComponents.Infrastructure.Repositories
             }
         }
 
+        public async Task<bool> TryTransitionStatusAsync(int id, string expectedCurrentStatus, string newStatus, string? mpPaymentId = null, CancellationToken cancellationToken = default)
+        {
+            var order = await _context.Orders.FirstOrDefaultAsync(o => o.id == id, cancellationToken);
+            if (order == null || !string.Equals(order.status, expectedCurrentStatus, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            order.status = newStatus;
+            if (!string.IsNullOrWhiteSpace(mpPaymentId))
+            {
+                order.mpPaymentId = mpPaymentId;
+            }
+
+            return true;
+        }
+
+        public async Task UpdatePreferenceAsync(int id, string preferenceId, string paymentMode, bool isSimulated, CancellationToken cancellationToken = default)
+        {
+            var order = await _context.Orders.FirstOrDefaultAsync(o => o.id == id, cancellationToken);
+            if (order != null)
+            {
+                order.preferenceId = preferenceId;
+                order.paymentMode = paymentMode;
+                order.isSimulated = isSimulated;
+            }
+        }
+
         // Busca por el string largo de Mercado Pago (Ideal para la confirmación del Frontend)
         public async Task UpdateStatusByPreferenceIdAsync(string preferenceId, string status, CancellationToken cancellationToken = default)
         {

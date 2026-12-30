@@ -1,48 +1,86 @@
 using ApiComponents.Application.DTOs;
+using ApiComponents.Application.Interfaces;
+using ApiComponents.Application.Options;
 using ApiComponents.Application.Repositories;
 using ApiComponents.Domain.Models;
 using MediatR;
-using MercadoPago.Client.Payment;
-using MercadoPago.Client.Preference;
-using MercadoPago.Config;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Options;
 
 namespace ApiComponents.Application.Features.Orders.Commands;
 
-public record CheckoutOrderCommand(CartDto Cart) : IRequest<string>;
+public record CheckoutOrderResult(
+    string Id,
+    string Mode,
+    bool IsSimulated,
+    string CheckoutUrl,
+    string? Notice);
 
-public class CheckoutOrderCommandHandler : IRequestHandler<CheckoutOrderCommand, string>
+public record CheckoutOrderCommand(CartDto Cart) : IRequest<CheckoutOrderResult>;
+
+public class CheckoutOrderCommandHandler : IRequestHandler<CheckoutOrderCommand, CheckoutOrderResult>
 {
-    private readonly IConfiguration _configuration;
     private readonly IOrderRepository _orderRepository;
     private readonly IProductRepository _productRepository;
+    private readonly IPaymentGateway _paymentGateway;
+    private readonly PaymentsOptions _options;
     private readonly IHostEnvironment _env;
 
     public CheckoutOrderCommandHandler(
-        IConfiguration configuration, 
-        IOrderRepository orderRepository, 
-        IProductRepository productRepository, 
+        IOrderRepository orderRepository,
+        IProductRepository productRepository,
+        IPaymentGateway paymentGateway,
+        IOptions<PaymentsOptions> options,
         IHostEnvironment env)
     {
-        _configuration = configuration;
         _orderRepository = orderRepository;
         _productRepository = productRepository;
+        _paymentGateway = paymentGateway;
+        _options = options.Value;
         _env = env;
     }
 
-    public async Task<string> Handle(CheckoutOrderCommand request, CancellationToken cancellationToken)
+    public async Task<CheckoutOrderResult> Handle(CheckoutOrderCommand request, CancellationToken cancellationToken)
     {
-        var token = Environment.GetEnvironmentVariable("MercadoPago__AccessToken") ?? _configuration["MercadoPago:AccessToken"];
-        var baseUrl = Environment.GetEnvironmentVariable("MercadoPago__BaseUrl") ?? _configuration["MercadoPago:BaseUrl"];
-
-        if (string.IsNullOrEmpty(token))
+        var effectiveMode = _options.ResolveEffectiveMode();
+        if (effectiveMode == PaymentModes.Disabled)
         {
-            throw new Exception("AccessToken no encontrado en ningún proveedor de configuración.");
+            throw new InvalidOperationException("Los pagos están temporalmente deshabilitados.");
         }
 
-        MercadoPagoConfig.AccessToken = token;
-        var finalBaseUrl = baseUrl ?? "https://apicomponents.runasp.net";
+        if (request.Cart == null || request.Cart.items == null || request.Cart.items.Count == 0)
+        {
+            throw new ArgumentException("El carrito no puede estar vacío.");
+        }
+
+        if (request.Cart.items.Count > _options.MaxItemsPerOrder)
+        {
+            throw new ArgumentException($"El pedido supera el máximo permitido de {_options.MaxItemsPerOrder} ítems distintos.");
+        }
+
+        if (request.Cart.items.Any(i => i.quantity <= 0))
+        {
+            throw new ArgumentException("La cantidad de cada producto debe ser mayor a cero.");
+        }
+
+        if (request.Cart.items.Any(i => i.quantity > _options.MaxItemQuantity))
+        {
+            throw new ArgumentException($"La cantidad máxima permitida por producto es {_options.MaxItemQuantity}.");
+        }
+
+        var isSimulated = _paymentGateway.IsSimulated;
+        var shouldReserveStock = !isSimulated || _options.ReserveStockInDemo;
+
+        var publicBaseUrl = ResolvePublicBaseUrl();
+        var returnUrl = $"{publicBaseUrl}/api/orders/payment-return";
+        string? notificationUrl = null;
+
+        if (!isSimulated &&
+            publicBaseUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase) &&
+            !publicBaseUrl.Contains("localhost", StringComparison.OrdinalIgnoreCase))
+        {
+            notificationUrl = $"{publicBaseUrl}/api/orders/webhook";
+        }
 
         return await _orderRepository.ExecuteInTransactionAsync(async () =>
         {
@@ -56,19 +94,21 @@ public class CheckoutOrderCommandHandler : IRequestHandler<CheckoutOrderCommand,
                 shippingCity = request.Cart.shippingCity,
                 shippingZipCode = request.Cart.shippingZipCode,
                 status = "Pending",
+                paymentMode = effectiveMode,
+                isSimulated = isSimulated,
                 createdAt = DateTime.UtcNow,
                 orderDetails = new List<OrderDetail>()
             };
 
             decimal totalAmount = 0;
-            var preferenceItems = new List<PreferenceItemRequest>();
+            var preferenceItems = new List<PaymentPreferenceItem>();
 
             foreach (var item in request.Cart.items)
             {
                 var product = await _productRepository.GetProduct(item.productId, cancellationToken);
                 if (product == null)
                 {
-                    throw new Exception($"Producto con ID {item.productId} no encontrado en el catálogo.");
+                    throw new KeyNotFoundException($"Producto con ID {item.productId} no encontrado en el catálogo.");
                 }
 
                 decimal realPrice = product.price;
@@ -77,26 +117,37 @@ public class CheckoutOrderCommandHandler : IRequestHandler<CheckoutOrderCommand,
                     realPrice = product.price - (product.price * (product.discountPercentage / 100m));
                 }
 
-                var detail = new OrderDetail
+                realPrice = Math.Round(realPrice, 2);
+
+                order.orderDetails.Add(new OrderDetail
                 {
                     productId = item.productId,
                     quantity = item.quantity,
                     price = realPrice
-                };
-
-                order.orderDetails.Add(detail);
-                totalAmount += (realPrice * item.quantity);
-
-                // Descontamos el stock
-                await _productRepository.UpdateProductStock(item.productId, item.quantity, cancellationToken);
-
-                preferenceItems.Add(new PreferenceItemRequest
-                {
-                    Title = product.title,
-                    Quantity = item.quantity,
-                    UnitPrice = Math.Round(realPrice, 2),
-                    CurrencyId = "ARS"
                 });
+
+                totalAmount += realPrice * item.quantity;
+
+                if (shouldReserveStock)
+                {
+                    await _productRepository.UpdateProductStock(item.productId, item.quantity, cancellationToken);
+                }
+
+                preferenceItems.Add(new PaymentPreferenceItem(
+                    Title: product.title,
+                    Quantity: item.quantity,
+                    UnitPrice: realPrice,
+                    CurrencyId: _options.CurrencyId));
+            }
+
+            if (totalAmount <= 0)
+            {
+                throw new ArgumentException("El monto total del pedido debe ser mayor a cero.");
+            }
+
+            if (totalAmount > _options.MaxOrderAmount)
+            {
+                throw new ArgumentException($"El monto total ({totalAmount:0.00} {_options.CurrencyId}) supera el límite máximo permitido ({_options.MaxOrderAmount:0.00} {_options.CurrencyId}).");
             }
 
             order.totalAmount = totalAmount;
@@ -104,60 +155,42 @@ public class CheckoutOrderCommandHandler : IRequestHandler<CheckoutOrderCommand,
             await _orderRepository.CreateAsync(order, cancellationToken);
             await _orderRepository.SaveChangesAsync(cancellationToken);
 
-            var successUrl = "https://localhost:44364/api/orders/payment-return";
-            var failureUrl = "https://localhost:44364/api/orders/payment-return";
-            var pendingUrl = "https://localhost:44364/api/orders/payment-return";
-            var autoReturnBehavior = "approved";
+            var preference = await _paymentGateway.CreatePreferenceAsync(
+                new PaymentPreferenceRequest(
+                    OrderId: order.id,
+                    PayerEmail: request.Cart.customerEmail?.Trim() ?? "comprador-prueba@test.com",
+                    Items: preferenceItems,
+                    CurrencyId: _options.CurrencyId,
+                    ReturnUrl: returnUrl,
+                    NotificationUrl: notificationUrl),
+                cancellationToken);
 
-            if (_env.IsProduction())
-            {
-                string dominioMonster = "https://apicomponents.runasp.net";
-                successUrl = $"{dominioMonster}/api/orders/payment-return";
-                failureUrl = $"{dominioMonster}/api/orders/payment-return";
-                pendingUrl = $"{dominioMonster}/api/orders/payment-return";
-                autoReturnBehavior = "approved";
-            }
-
-            var client = new PreferenceClient();
-            var mpRequest = new PreferenceRequest
-            {
-                Items = preferenceItems,
-                Payer = new PreferencePayerRequest
-                {
-                    Email = request.Cart.customerEmail?.Trim() ?? "comprador-prueba@test.com"
-                },
-                BackUrls = new PreferenceBackUrlsRequest
-                {
-                    Success = successUrl,
-                    Failure = failureUrl,
-                    Pending = pendingUrl
-                },
-                AutoReturn = !string.IsNullOrEmpty(autoReturnBehavior) ? autoReturnBehavior : null,
-                BinaryMode = true,
-                ExternalReference = order.id.ToString(),
-                PaymentMethods = new PreferencePaymentMethodsRequest
-                {
-                    ExcludedPaymentTypes = new List<PreferencePaymentTypeRequest>
-                    {
-                        new PreferencePaymentTypeRequest { Id = "ticket" }
-                    }
-                }
-            };
-
-            if (_env.IsProduction() && !string.IsNullOrEmpty(finalBaseUrl) && !finalBaseUrl.Contains("localhost"))
-            {
-                mpRequest.NotificationUrl = $"{finalBaseUrl.TrimEnd('/')}/api/orders/webhook";
-            }
-
-            var preference = await client.CreateAsync(mpRequest, null, cancellationToken);
-            var finalPreferenceId = preference.Id;
-
-            order.preferenceId = finalPreferenceId;
-
-            await _orderRepository.UpdateStatusByIdAsync(order.id, "Pending", cancellationToken);
+            await _orderRepository.UpdatePreferenceAsync(
+                order.id,
+                preference.PreferenceId,
+                preference.Mode,
+                preference.IsSimulated,
+                cancellationToken);
             await _orderRepository.SaveChangesAsync(cancellationToken);
 
-            return finalPreferenceId;
+            return new CheckoutOrderResult(
+                Id: preference.PreferenceId,
+                Mode: preference.Mode,
+                IsSimulated: preference.IsSimulated,
+                CheckoutUrl: preference.CheckoutUrl,
+                Notice: preference.Notice);
         }, cancellationToken);
+    }
+
+    private string ResolvePublicBaseUrl()
+    {
+        if (!string.IsNullOrWhiteSpace(_options.PublicBaseUrl))
+        {
+            return _options.PublicBaseUrl.Trim().TrimEnd('/');
+        }
+
+        return _env.IsProduction()
+            ? "https://apicomponents.runasp.net"
+            : "https://localhost:44364";
     }
 }

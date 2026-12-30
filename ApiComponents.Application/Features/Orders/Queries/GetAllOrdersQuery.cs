@@ -27,7 +27,9 @@ public record OrderDto(
     string ShippingAddress,
     string ShippingCity,
     string ShippingZipCode,
-    List<OrderDetailDto> Details);
+    List<OrderDetailDto> Details,
+    string PaymentMode = "Simulated",
+    bool IsSimulated = true);
 
 public record OrderDetailDto(
     int Id,
@@ -69,7 +71,9 @@ public class GetAllOrdersQueryHandler : IRequestHandler<GetAllOrdersQuery, Paged
             o.shippingAddress,
             o.shippingCity,
             o.shippingZipCode,
-            o.orderDetails.Select(d => new OrderDetailDto(d.id, d.productId, d.quantity, d.price)).ToList()
+            o.orderDetails.Select(d => new OrderDetailDto(d.id, d.productId, d.quantity, d.price)).ToList(),
+            o.paymentMode,
+            o.isSimulated
         )).ToList();
 
         return new PagedOrdersResult(dtos, totalCount, request.PageNumber, request.PageSize);

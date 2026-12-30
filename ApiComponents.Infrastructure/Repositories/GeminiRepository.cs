@@ -19,7 +19,7 @@ namespace ApiComponents.Infrastructure.Repositories
 
         public async Task<string> GenerateTextAsync(string prompt, CancellationToken cancellationToken = default)
         {
-            var url = $"https://generativelanguage.googleapis.com/v1beta/models/{ModelName}:generateContent?key={_apiKey}";
+            var url = $"https://generativelanguage.googleapis.com/v1beta/models/{ModelName}:generateContent";
 
             var requestBody = new GeminiRequest
             {
@@ -28,7 +28,13 @@ namespace ApiComponents.Infrastructure.Repositories
 
             try
             {
-                var response = await _httpClient.PostAsJsonAsync(url, requestBody, cancellationToken);
+                using var request = new HttpRequestMessage(HttpMethod.Post, url)
+                {
+                    Content = JsonContent.Create(requestBody)
+                };
+                request.Headers.Add("x-goog-api-key", _apiKey);
+
+                var response = await _httpClient.SendAsync(request, cancellationToken);
 
                 // Si la API responde con error (como el 429 de cuota agotada)
                 if (!response.IsSuccessStatusCode)
